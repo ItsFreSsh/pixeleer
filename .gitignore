@@ -1,0 +1,6 @@
+/target
+/output
+.DS_Store
+/.idea
+# Sample photos stay local: their EXIF can include location
+/*.jpg

@@ -1,0 +1,26 @@
+[package]
+name = "pixeleer"
+version = "0.1.0"
+edition = "2024"
+description = "Image processing toolkit: color reduction and more."
+publish = false
+
+[dependencies]
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "tiff", "rayon"] }
+png = "0.18"
+serde = { version = "1.0.230", features = ["derive"], optional = true }
+thiserror = "2.0.21"
+
+[features]
+# Serialize / deserialize options, pipelines and reports (used by pixeleer-web).
+serde = ["dep:serde"]
+
+[dev-dependencies]
+serde_json = "1.0.157"
+
+[profile.dev]
+# Image loops are painfully slow unoptimized; keep debug builds usable.
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
