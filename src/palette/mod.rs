@@ -3,17 +3,20 @@
 mod bisect;
 mod kmeans;
 mod median_cut;
+pub mod presets;
 
 pub use kmeans::KMeansOptions;
+pub use presets::Preset;
 
 use crate::color::{ColorSpace, Rgb, Vec3};
 use crate::histogram::Histogram;
 
 /// How the palette is chosen.
 ///
-/// With `serde`: `{ "type": "median_cut" }`, `{ "type": "bisect" }` or
-/// `{ "type": "kmeans", "max_iterations": 16 }`.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// With `serde`: `{ "type": "median_cut" }`, `{ "type": "bisect" }`,
+/// `{ "type": "kmeans", "max_iterations": 16 }` or
+/// `{ "type": "fixed", "colors": ["#000000", "#ffffff"] }`.
+#[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(
     feature = "serde",
     derive(serde::Serialize, serde::Deserialize),
@@ -31,6 +34,26 @@ pub enum PaletteMethod {
     /// taking the color halfway along the widest gap. Spreads the palette
     /// evenly over light and dark rather than following where most pixels are.
     Bisect,
+    /// Use exactly these colors, whatever the image looks like. The color
+    /// limit and vividness don't apply.
+    Fixed(FixedPalette),
+}
+
+/// Options for [`PaletteMethod::Fixed`].
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct FixedPalette {
+    /// `1..=256` colors.
+    pub colors: Vec<Rgb>,
+}
+
+impl PaletteMethod {
+    /// Use exactly these colors.
+    pub fn fixed(colors: impl IntoIterator<Item = Rgb>) -> Self {
+        Self::Fixed(FixedPalette {
+            colors: colors.into_iter().collect(),
+        })
+    }
 }
 
 impl Default for PaletteMethod {
@@ -62,6 +85,12 @@ pub fn extract(
     space: ColorSpace,
     vividness: f32,
 ) -> Vec<Rgb> {
+    if let PaletteMethod::Fixed(fixed) = method {
+        let mut colors = fixed.colors.clone();
+        colors.sort_unstable();
+        colors.dedup();
+        return colors;
+    }
     if histogram.is_empty() || max_colors == 0 {
         return Vec::new();
     }
@@ -82,6 +111,7 @@ pub fn extract(
         PaletteMethod::MedianCut => median_cut::run(&samples, max_colors),
         PaletteMethod::KMeans(opts) => kmeans::run(&samples, max_colors, opts),
         PaletteMethod::Bisect => bisect::run(&samples, space, max_colors),
+        PaletteMethod::Fixed(_) => unreachable!("returned above"),
     };
 
     let mut colors: Vec<Rgb> = centroids.into_iter().map(|v| space.from_vec(v)).collect();

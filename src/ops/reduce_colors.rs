@@ -3,7 +3,7 @@
 use image::RgbaImage;
 
 use super::{Operation, Report, StepOutput};
-use crate::color::ColorSpace;
+use crate::color::{ColorSpace, Rgb};
 use crate::error::{Error, Result};
 use crate::histogram::Histogram;
 use crate::palette::{self, Palette, PaletteMethod};
@@ -20,7 +20,7 @@ use crate::remap::{self, Dither};
 ///     .dither(Dither::FloydSteinberg);
 /// # assert!(options.validate().is_ok());
 /// ```
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(
     feature = "serde",
     derive(serde::Serialize, serde::Deserialize),
@@ -35,6 +35,8 @@ pub struct ReduceColors {
     pub color_space: ColorSpace,
     /// How pixels are mapped to the palette.
     pub dither: Dither,
+    /// How strongly to dither, `0.0..=1.0`.
+    pub dither_strength: f32,
     /// Extra weight for saturated colors when choosing the palette,
     /// `0.0..=1.0`. Keeps small vivid areas (a sunset edge, a red coat) from
     /// being averaged into duller neighbours.
@@ -51,6 +53,7 @@ impl Default for ReduceColors {
             method: PaletteMethod::default(),
             color_space: ColorSpace::default(),
             dither: Dither::default(),
+            dither_strength: 1.0,
             vividness: 0.0,
             histogram_bits: 6,
         }
@@ -87,6 +90,11 @@ impl ReduceColors {
         self
     }
 
+    pub fn dither_strength(mut self, strength: f32) -> Self {
+        self.dither_strength = strength;
+        self
+    }
+
     pub fn vividness(mut self, vividness: f32) -> Self {
         self.vividness = vividness;
         self
@@ -104,6 +112,23 @@ impl ReduceColors {
                 format!("must be 1 to 256, got {}", self.colors),
             ));
         }
+        if let PaletteMethod::Fixed(fixed) = &self.method
+            && !(1..=256).contains(&fixed.colors.len())
+        {
+            return Err(Error::invalid(
+                "method",
+                format!(
+                    "a fixed palette needs 1 to 256 colors, got {}",
+                    fixed.colors.len()
+                ),
+            ));
+        }
+        if !(0.0..=1.0).contains(&self.dither_strength) {
+            return Err(Error::invalid(
+                "dither_strength",
+                format!("must be 0 to 1, got {}", self.dither_strength),
+            ));
+        }
         if !(0.0..=1.0).contains(&self.vividness) {
             return Err(Error::invalid(
                 "vividness",
@@ -119,19 +144,29 @@ impl ReduceColors {
         Ok(())
     }
 
-    /// Reduce `image`. Fully transparent pixels are left alone and don't
-    /// influence the palette.
-    pub fn run(&self, image: &RgbaImage) -> Result<Reduced> {
+    /// The colors `image` would be reduced to.
+    pub fn choose_palette(&self, image: &RgbaImage) -> Result<Vec<Rgb>> {
         self.validate()?;
-        let histogram = Histogram::from_image(image, self.histogram_bits);
-        let colors = palette::extract(
-            &histogram,
+        Ok(palette::extract(
+            &Histogram::from_image(image, self.histogram_bits),
             usize::from(self.colors),
             &self.method,
             self.color_space,
             self.vividness,
+        ))
+    }
+
+    /// Reduce `image`. Fully transparent pixels are left alone and don't
+    /// influence the palette.
+    pub fn run(&self, image: &RgbaImage) -> Result<Reduced> {
+        let colors = self.choose_palette(image)?;
+        let remapped = remap::remap(
+            image,
+            &colors,
+            self.color_space,
+            self.dither,
+            self.dither_strength,
         );
-        let remapped = remap::remap(image, &colors, self.color_space, self.dither);
         Ok(Reduced {
             image: remapped.image,
             palette: Palette::from_counts(&colors, &remapped.counts),

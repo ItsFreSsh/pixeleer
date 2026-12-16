@@ -108,6 +108,27 @@ pub(crate) fn nearest(points: &[Vec3], v: Vec3) -> usize {
     best
 }
 
+/// Perceived lightness, from 0 (black) to 1 (white).
+pub(crate) fn lightness(c: Rgb) -> f32 {
+    srgb_to_oklab(c)[0]
+}
+
+/// `c` made lighter or darker by `amount` of perceived lightness.
+pub(crate) fn shade(c: Rgb, amount: f32) -> Rgb {
+    let [l, a, b] = srgb_to_oklab(c);
+    oklab_to_srgb([(l + amount).clamp(0.0, 1.0), a, b])
+}
+
+/// The amount of light in an sRGB channel value, `0.0..=1.0`.
+pub(crate) fn to_linear(channel: u8) -> f32 {
+    srgb_to_linear_table()[usize::from(channel)]
+}
+
+/// The inverse of [`to_linear`] for a whole color.
+pub(crate) fn from_linear(v: Vec3) -> Rgb {
+    Rgb(v.map(linear_to_srgb))
+}
+
 /// Round and clamp a float channel to `0..=255`.
 pub(crate) fn to_u8(v: f32) -> u8 {
     v.round().clamp(0.0, 255.0) as u8

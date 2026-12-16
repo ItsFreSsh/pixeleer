@@ -12,7 +12,7 @@ how `pixeleer-web` drives it.
 |---|---|---|
 | `src/ops/` | User-facing operations and their options | you add a feature a user can pick |
 | `src/ops/mod.rs` | `Operation` trait, `Step` and `Report` enums | registering a new operation |
-| `src/palette/` | Ways to choose a palette (`PaletteMethod`) | you add a palette algorithm |
+| `src/palette/` | Ways to choose a palette (`PaletteMethod`), presets | you add a palette algorithm or preset |
 | `src/remap.rs` | Mapping pixels to a palette (`Dither`) | you add a dithering style |
 | `src/color.rs` | `Rgb`, `ColorSpace`, conversions, distances | you add a color space |
 | `src/histogram.rs` | Color counting | rarely |
@@ -100,9 +100,9 @@ option.
 
 ## Adding a dithering style
 
-Add a variant on `Dither` and a branch in `remap::remap`. Use the `Matcher`
-for nearest-color lookups, because it caches results. Count every
-non-transparent pixel in `counts`, because the palette shares come from them.
+Add a variant on `Dither` and a branch in `remap::remap`. Fixed patterns go
+through `by_threshold`, error diffusion through `diffuse` with a `Kernel`.
+Both respect `strength` and count pixels for the palette shares.
 
 ## Adding a color space
 
@@ -126,14 +126,26 @@ Add a variant on `ColorSpace` and both conversions in `to_vec` and
   palette is chosen (`VIVID_GAIN` / `VIVID_CHROMA` in `palette/mod.rs`).
 - `PaletteMethod::Bisect`: interval halving along Oklab lightness
   (`palette/bisect.rs`).
-- `Dither::Ordered`: 8×8 Bayer pattern.
-- `Resize` (`smooth` / `nearest`). Pixel art in pixeleer-web is
-  `Resize` down → `ReduceColors` → `Resize` back up with `nearest`.
+- `PaletteMethod::Fixed`: colors given by the user. Ready-made sets are in
+  `palette/presets.rs`; add one there and pixeleer-web lists it by itself.
+- `Dither`: Floyd–Steinberg, Atkinson, 8×8 Bayer and blue noise
+  (`blue_noise.rs`, made on first use), all scaled by `dither_strength`.
+- `Adjust`: brightness, contrast, saturation, warmth.
+- `Smooth`: Kuwahara filter. The cost doesn't depend on the radius.
+- `Outline`: Canny edges. Detect on the image before reduction and draw on
+  the result, or dithering counts as edges.
+- `Recolor`: swaps colors by their order from dark to light.
+- `Halftone`: chooses its own palette through `reduce`, since each dot needs
+  the colors from before reduction.
+- `Resize` (`smooth` / `nearest`) and `Mosaic` (bricks, cross-stitch, ASCII).
+  In pixeleer-web these are `Resize` down → `ReduceColors` → `Resize` back
+  up with `nearest`, or `Mosaic`.
+
+See them all on a photo:
+`cargo run --release --example styles -- photo.jpg output/`
 
 ## Ideas noted so far
 
-- **Fixed / user palette**: map onto colors the user picks, such as a
-  retro console palette, instead of extracting them.
-- **Outlines / edge darkening** for a cartoon look.
-- **Ordered dithering per block in pixel art**: already the case, since
-  dithering runs on the small grid before enlarging.
+- **Animated palette cycling** as a GIF. Everything assumes one still image
+  today, so `StepOutput` and `io` would have to change.
+- **Crop**, mostly a pixeleer-web feature.

@@ -28,8 +28,10 @@
 //! data). Building blocks shared between operations belong in their own
 //! top-level module, the way [`palette`] and [`remap`] are.
 
+mod blue_noise;
 pub mod color;
 pub mod error;
+mod font;
 pub mod histogram;
 pub mod io;
 pub mod ops;
@@ -39,10 +41,16 @@ pub mod remap;
 
 pub use color::{ColorSpace, Rgb};
 pub use error::{Error, Result};
+pub use ops::adjust::Adjust;
+pub use ops::halftone::Halftone;
+pub use ops::mosaic::{DEFAULT_CHARACTERS, Mosaic, Tile};
+pub use ops::outline::{Edges, Outline};
+pub use ops::recolor::Recolor;
 pub use ops::reduce_colors::{ReduceColors, Reduced};
 pub use ops::resize::{Filter, Resize};
+pub use ops::smooth::Smooth;
 pub use ops::{Operation, Report, Step, StepOutput};
-pub use palette::{KMeansOptions, Palette, PaletteEntry, PaletteMethod};
+pub use palette::{FixedPalette, KMeansOptions, Palette, PaletteEntry, PaletteMethod, Preset};
 pub use pipeline::{Pipeline, PipelineOutput};
 pub use remap::Dither;
 

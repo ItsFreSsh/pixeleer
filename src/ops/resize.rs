@@ -49,7 +49,7 @@ impl Default for Resize {
     }
 }
 
-const MAX_SIDE: u32 = 16384;
+pub(super) const MAX_SIDE: u32 = 16384;
 
 impl Resize {
     pub fn new(width: u32) -> Self {

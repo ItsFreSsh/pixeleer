@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use pixeleer::image::{DynamicImage, Rgba, RgbaImage};
-use pixeleer::{ColorSpace, Dither, Error, PaletteMethod, Pipeline, ReduceColors, Report, Rgb};
+use pixeleer::{ColorSpace, Dither, Error, PaletteMethod, Pipeline, ReduceColors, Rgb};
 
 /// A smooth photo-like image: hue across, brightness down.
 fn photo() -> DynamicImage {
@@ -25,13 +25,19 @@ fn every_option_combination_stays_within_the_limit() {
         PaletteMethod::Bisect,
     ];
     let spaces = [ColorSpace::Oklab, ColorSpace::Srgb];
-    let dithers = [Dither::None, Dither::FloydSteinberg];
+    let dithers = [
+        Dither::None,
+        Dither::FloydSteinberg,
+        Dither::Atkinson,
+        Dither::Ordered,
+        Dither::BlueNoise,
+    ];
     for method in methods {
         for space in spaces {
             for dither in dithers {
                 for colors in [1, 4, 12] {
                     let opts = ReduceColors::new(colors)
-                        .method(method)
+                        .method(method.clone())
                         .color_space(space)
                         .dither(dither);
                     let out = pixeleer::reduce_colors(&photo(), &opts).unwrap();
@@ -87,7 +93,7 @@ fn invalid_options_are_rejected() {
             matches!(opts.validate(), Err(Error::InvalidOption { .. })),
             "{opts:?}"
         );
-        assert!(Pipeline::new().then(opts).run(&photo()).is_err());
+        assert!(Pipeline::new().then(opts.clone()).run(&photo()).is_err());
     }
 }
 
@@ -99,7 +105,7 @@ fn pipeline_collects_reports() {
         .run(&photo())
         .unwrap();
     assert_eq!(out.reports.len(), 2);
-    let Report::ReduceColors { palette } = &out.reports[1];
+    let palette = out.reports[1].palette();
     assert!(palette.len() <= 3);
     assert!(distinct(&out.image).len() <= 3);
 }
@@ -142,6 +148,44 @@ mod serde_format {
                     .into(),
             ]
         );
+    }
+
+    #[test]
+    fn every_operation_reads_from_json_with_defaults() {
+        for op in [
+            "adjust",
+            "halftone",
+            "mosaic",
+            "outline",
+            "recolor",
+            "reduce_colors",
+            "resize",
+            "smooth",
+        ] {
+            let p: Pipeline = serde_json::from_value(json!({ "steps": [{ "op": op }] })).unwrap();
+            assert!(p.run(&photo()).is_ok(), "{op}");
+        }
+    }
+
+    #[test]
+    fn fixed_palettes_and_dither_strength_from_json() {
+        let p: Pipeline = serde_json::from_value(json!({
+            "steps": [{
+                "op": "reduce_colors",
+                "method": { "type": "fixed", "colors": ["#000000", "#ffffff"] },
+                "dither": "blue_noise",
+                "dither_strength": 0.5
+            }]
+        }))
+        .unwrap();
+        let out = p.run(&photo()).unwrap();
+        assert!(distinct(&out.image).is_subset(&HashSet::from([[0; 3], [255; 3]])));
+
+        let empty: Pipeline = serde_json::from_value(json!({
+            "steps": [{ "op": "reduce_colors", "method": { "type": "fixed", "colors": [] } }]
+        }))
+        .unwrap();
+        assert!(empty.validate().is_err());
     }
 
     #[test]

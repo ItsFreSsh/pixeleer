@@ -4,6 +4,7 @@ use std::collections::HashMap;
 
 use image::RgbaImage;
 
+use crate::blue_noise;
 use crate::color::{ColorSpace, Rgb, Vec3, nearest, to_u8};
 
 /// How pixels between two palette colors are handled.
@@ -24,7 +25,35 @@ pub enum Dither {
     /// a regular cross-hatch texture with a retro look. Unlike
     /// Floyd–Steinberg, a pixel's result doesn't depend on its neighbours.
     Ordered,
+    /// Error diffusion that spreads only three quarters of the error: more
+    /// contrast and cleaner highlights and shadows, like early Macs.
+    Atkinson,
+    /// Like `Ordered`, but nudged by noise without visible structure: an
+    /// even film-like grain instead of a cross-hatch.
+    BlueNoise,
 }
+
+/// Where an error goes: pixels right, rows down, share of the error.
+type Kernel = [(isize, usize, f32)];
+
+const FLOYD_STEINBERG: &Kernel = &[
+    (1, 0, 7.0 / 16.0),
+    (-1, 1, 3.0 / 16.0),
+    (0, 1, 5.0 / 16.0),
+    (1, 1, 1.0 / 16.0),
+];
+
+const ATKINSON: &Kernel = &[
+    (1, 0, 1.0 / 8.0),
+    (2, 0, 1.0 / 8.0),
+    (-1, 1, 1.0 / 8.0),
+    (0, 1, 1.0 / 8.0),
+    (1, 1, 1.0 / 8.0),
+    (0, 2, 1.0 / 8.0),
+];
+
+/// The furthest a [`Kernel`] reaches sideways.
+const REACH: usize = 2;
 
 #[rustfmt::skip]
 const BAYER_8: [[u8; 8]; 8] = [
@@ -97,75 +126,88 @@ impl<'a> Matcher<'a> {
 }
 
 /// Map each non-transparent pixel of `image` to a color of `palette`,
-/// comparing colors in `space`. Alpha is kept. With an empty palette the
-/// image is returned unchanged.
-pub fn remap(image: &RgbaImage, palette: &[Rgb], space: ColorSpace, dither: Dither) -> Remapped {
+/// comparing colors in `space`. `strength` (`0.0..=1.0`) scales the
+/// dithering; at 0 every style looks like [`Dither::None`]. Alpha is kept.
+/// With an empty palette the image is returned unchanged.
+pub fn remap(
+    image: &RgbaImage,
+    palette: &[Rgb],
+    space: ColorSpace,
+    dither: Dither,
+    strength: f32,
+) -> Remapped {
     let mut out = image.clone();
     let mut counts = vec![0u64; palette.len()];
     if palette.is_empty() {
         return Remapped { image: out, counts };
     }
     let mut matcher = Matcher::new(palette, space);
+    let spread = ordered_spread(palette) * strength;
 
     match dither {
-        Dither::None => {
-            for p in out.pixels_mut() {
-                if p[3] == 0 {
-                    continue;
-                }
-                let i = matcher.index(Rgb([p[0], p[1], p[2]]));
-                counts[i] += 1;
-                let [r, g, b] = matcher.palette[i].0;
-                p.0 = [r, g, b, p[3]];
-            }
+        Dither::None => by_threshold(&mut out, &mut matcher, &mut counts, |_, _| 0.0),
+        Dither::Ordered => by_threshold(&mut out, &mut matcher, &mut counts, |x, y| {
+            ((f32::from(BAYER_8[y as usize % 8][x as usize % 8]) + 0.5) / 64.0 - 0.5) * spread
+        }),
+        Dither::BlueNoise => {
+            let noise = blue_noise::thresholds();
+            by_threshold(&mut out, &mut matcher, &mut counts, |x, y| {
+                noise[blue_noise::index(x, y)] * spread
+            });
         }
-        Dither::Ordered => {
-            let spread = ordered_spread(palette);
-            for (x, y, p) in out.enumerate_pixels_mut() {
-                if p[3] == 0 {
-                    continue;
-                }
-                let threshold = (f32::from(BAYER_8[y as usize % 8][x as usize % 8]) + 0.5) / 64.0 - 0.5;
-                let nudged = Rgb([0, 1, 2].map(|c| to_u8(f32::from(p[c]) + threshold * spread)));
-                let i = matcher.index(nudged);
-                counts[i] += 1;
-                let [r, g, b] = matcher.palette[i].0;
-                p.0 = [r, g, b, p[3]];
-            }
-        }
-        Dither::FloydSteinberg => {
-            let width = out.width() as usize;
-            // Error carried into the current and next row, padded by one
-            // pixel on each side so edges need no special cases.
-            let mut row = vec![[0f32; 3]; width + 2];
-            let mut next = vec![[0f32; 3]; width + 2];
-            for y in 0..out.height() {
-                for x in 0..out.width() {
-                    let p = out.get_pixel_mut(x, y);
-                    if p[3] == 0 {
-                        continue;
-                    }
-                    let xi = x as usize + 1;
-                    let want: Vec3 = [0, 1, 2].map(|c| (f32::from(p[c]) + row[xi][c]).clamp(0.0, 255.0));
-                    let i = matcher.index(Rgb(want.map(to_u8)));
-                    counts[i] += 1;
-                    let got = matcher.palette[i].0;
-                    p.0 = [got[0], got[1], got[2], p[3]];
-
-                    for c in 0..3 {
-                        let err = want[c] - f32::from(got[c]);
-                        row[xi + 1][c] += err * 7.0 / 16.0;
-                        next[xi - 1][c] += err * 3.0 / 16.0;
-                        next[xi][c] += err * 5.0 / 16.0;
-                        next[xi + 1][c] += err * 1.0 / 16.0;
-                    }
-                }
-                std::mem::swap(&mut row, &mut next);
-                next.fill([0.0; 3]);
-            }
-        }
+        Dither::FloydSteinberg => diffuse(&mut out, &mut matcher, &mut counts, FLOYD_STEINBERG, strength),
+        Dither::Atkinson => diffuse(&mut out, &mut matcher, &mut counts, ATKINSON, strength),
     }
     Remapped { image: out, counts }
+}
+
+/// Match every pixel after adding `nudge(x, y)` to its channels.
+fn by_threshold(
+    out: &mut RgbaImage,
+    matcher: &mut Matcher,
+    counts: &mut [u64],
+    nudge: impl Fn(u32, u32) -> f32,
+) {
+    for (x, y, p) in out.enumerate_pixels_mut() {
+        if p[3] == 0 {
+            continue;
+        }
+        let by = nudge(x, y);
+        let i = matcher.index(Rgb([0, 1, 2].map(|c| to_u8(f32::from(p[c]) + by))));
+        counts[i] += 1;
+        let [r, g, b] = matcher.palette[i].0;
+        p.0 = [r, g, b, p[3]];
+    }
+}
+
+/// Match every pixel, passing `strength` of its error on as `kernel` says.
+fn diffuse(out: &mut RgbaImage, matcher: &mut Matcher, counts: &mut [u64], kernel: &Kernel, strength: f32) {
+    // Errors carried into the current and the next two rows, padded on each
+    // side so edges need no special cases.
+    let mut rows = [(); 3].map(|()| vec![[0f32; 3]; out.width() as usize + 2 * REACH]);
+    for y in 0..out.height() {
+        for x in 0..out.width() {
+            let p = out.get_pixel_mut(x, y);
+            if p[3] == 0 {
+                continue;
+            }
+            let xi = x as usize + REACH;
+            let want: Vec3 = [0, 1, 2].map(|c| (f32::from(p[c]) + rows[0][xi][c]).clamp(0.0, 255.0));
+            let i = matcher.index(Rgb(want.map(to_u8)));
+            counts[i] += 1;
+            let got = matcher.palette[i].0;
+            p.0 = [got[0], got[1], got[2], p[3]];
+
+            for &(dx, dy, share) in kernel {
+                let cell = &mut rows[dy][xi.wrapping_add_signed(dx)];
+                for c in 0..3 {
+                    cell[c] += (want[c] - f32::from(got[c])) * share * strength;
+                }
+            }
+        }
+        rows.rotate_left(1);
+        rows[2].fill([0.0; 3]);
+    }
 }
 
 #[cfg(test)]
@@ -173,6 +215,33 @@ mod tests {
     use super::*;
     use image::Rgba;
     use std::collections::HashSet;
+
+    const ALL: [Dither; 5] = [
+        Dither::None,
+        Dither::FloydSteinberg,
+        Dither::Ordered,
+        Dither::Atkinson,
+        Dither::BlueNoise,
+    ];
+
+    #[test]
+    fn strength_zero_turns_dithering_off() {
+        let palette = [Rgb::new(0, 0, 0), Rgb::new(255, 255, 255)];
+        let flat = remap(&gradient(), &palette, ColorSpace::Srgb, Dither::None, 1.0);
+        for dither in ALL {
+            let r = remap(&gradient(), &palette, ColorSpace::Srgb, dither, 0.0);
+            assert_eq!(r.image, flat.image, "{dither:?}");
+        }
+    }
+
+    #[test]
+    fn blue_noise_mixes_colors_evenly() {
+        let palette = [Rgb::new(0, 0, 0), Rgb::new(255, 255, 255)];
+        let img = RgbaImage::from_pixel(64, 64, Rgba([128, 128, 128, 255]));
+        let r = remap(&img, &palette, ColorSpace::Srgb, Dither::BlueNoise, 1.0);
+        let white_share = r.counts[1] as f32 / 4096.0;
+        assert!((white_share - 0.5).abs() < 0.05, "{white_share}");
+    }
 
     fn gradient() -> RgbaImage {
         RgbaImage::from_fn(64, 8, |x, _| {
@@ -184,8 +253,8 @@ mod tests {
     #[test]
     fn output_uses_only_palette_colors() {
         let palette = [Rgb::new(0, 0, 0), Rgb::new(255, 255, 255)];
-        for dither in [Dither::None, Dither::FloydSteinberg, Dither::Ordered] {
-            let r = remap(&gradient(), &palette, ColorSpace::Oklab, dither);
+        for dither in ALL {
+            let r = remap(&gradient(), &palette, ColorSpace::Oklab, dither, 1.0);
             let used: HashSet<Rgb> = r.image.pixels().map(|p| Rgb([p[0], p[1], p[2]])).collect();
             assert!(used.iter().all(|c| palette.contains(c)), "{dither:?}");
             assert_eq!(r.counts.iter().sum::<u64>(), 64 * 8);
@@ -196,8 +265,8 @@ mod tests {
     fn dithering_keeps_average_brightness() {
         let palette = [Rgb::new(0, 0, 0), Rgb::new(255, 255, 255)];
         let img = RgbaImage::from_pixel(32, 32, Rgba([64, 64, 64, 255]));
-        let flat = remap(&img, &palette, ColorSpace::Srgb, Dither::None);
-        let dithered = remap(&img, &palette, ColorSpace::Srgb, Dither::FloydSteinberg);
+        let flat = remap(&img, &palette, ColorSpace::Srgb, Dither::None, 1.0);
+        let dithered = remap(&img, &palette, ColorSpace::Srgb, Dither::FloydSteinberg, 1.0);
         assert_eq!(flat.counts, vec![32 * 32, 0]);
         let white_share = dithered.counts[1] as f32 / (32.0 * 32.0);
         assert!((white_share - 64.0 / 255.0).abs() < 0.03, "{white_share}");
@@ -207,7 +276,7 @@ mod tests {
     fn ordered_dithering_mixes_colors_in_a_fixed_pattern() {
         let palette = [Rgb::new(0, 0, 0), Rgb::new(255, 255, 255)];
         let img = RgbaImage::from_pixel(16, 16, Rgba([128, 128, 128, 255]));
-        let a = remap(&img, &palette, ColorSpace::Srgb, Dither::Ordered);
+        let a = remap(&img, &palette, ColorSpace::Srgb, Dither::Ordered, 1.0);
         let white_share = a.counts[1] as f32 / 256.0;
         assert!((white_share - 0.5).abs() < 0.1, "{white_share}");
         // The pattern repeats every 8 pixels.
@@ -218,7 +287,13 @@ mod tests {
     fn keeps_alpha_and_skips_transparent() {
         let mut img = RgbaImage::from_pixel(2, 1, Rgba([10, 10, 10, 0]));
         img.put_pixel(1, 0, Rgba([250, 250, 250, 100]));
-        let r = remap(&img, &[Rgb::new(255, 255, 255)], ColorSpace::Oklab, Dither::None);
+        let r = remap(
+            &img,
+            &[Rgb::new(255, 255, 255)],
+            ColorSpace::Oklab,
+            Dither::None,
+            1.0,
+        );
         assert_eq!(r.image.get_pixel(0, 0), &Rgba([10, 10, 10, 0]));
         assert_eq!(r.image.get_pixel(1, 0), &Rgba([255, 255, 255, 100]));
         assert_eq!(r.counts, vec![1]);
